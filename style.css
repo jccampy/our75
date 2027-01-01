@@ -139,3 +139,4 @@ summary{cursor:pointer;font-weight:700;padding:10px 0}
 }
 @media(max-width:759px){.stack,.home>.grid.day{display:contents}.home .list{order:-2}.home .ask{order:-1}}
 .crit{display:block;font-size:13px;line-height:1.35;color:var(--me);margin-top:2px;opacity:1!important}
+.tiles.wt{grid-template-columns:repeat(auto-fit,minmax(130px,1fr));border:1px solid var(--line)}

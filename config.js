@@ -1,6 +1,4 @@
-// Paste your Firebase values between the quotes below, then save.
-// Find them in Firebase under Project settings > Your apps.
-// While apiKey is empty, the site runs in preview mode and nothing is shared.
+// Connects this site to the our75 Firebase project.
 // These values are meant to be visible. Your logins and the database rules keep people out.
 
 window.APP_CONFIG = {

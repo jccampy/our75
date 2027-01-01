@@ -22,7 +22,7 @@ const DEFAULTS={start:"2027-01-01",rules:[
  {id:"read",name:"Read 10 pages of nonfiction",detail:"",kind:"check",who:"both"}]};
 
 /* ---------- state ---------- */
-const S={me:null,ch:null,days:{},photos:{},books:{},goals:{}};
+const S={me:null,ch:null,days:{},photos:{},books:{},goals:{},weighins:{},myw:{}};
 const ui={tab:"today",view:"julia",day:null,hist:null,edit:null,filter:"all",x:"sleep",y:"energy",scrub:null,auth:"loading",err:"",pend:{kind:"progress"}};
 let store, lastHTML="";
 
@@ -31,13 +31,14 @@ function demoStore(){
   const K="our75-preview"; let d={};
   try{d=JSON.parse(localStorage.getItem(K))||{}}catch(e){}
   Object.assign(S,{ch:JSON.parse(JSON.stringify(DEFAULTS)),me:"julia"},d);
-  const save=()=>{try{localStorage.setItem(K,JSON.stringify({ch:S.ch,days:S.days,photos:S.photos,books:S.books,goals:S.goals,sample:S.sample}))}catch(e){} render()};
+  const save=()=>{try{localStorage.setItem(K,JSON.stringify({ch:S.ch,days:S.days,photos:S.photos,books:S.books,goals:S.goals,weighins:S.weighins,myw:S.myw,sample:S.sample}))}catch(e){} render()};
   return {
     start(){ui.auth="in";ui.view="julia";render()},
     day(w,date,p){const k=w+"_"+date,c=S.days[k]||(S.days[k]={});for(const a in p)c[a]=Object.assign({},c[a],p[a]);save()},
     ch(c){S.ch=c;save()}, put(col,id,v){S[col][id]=Object.assign({id},S[col][id],v);save()}, del(col,id){delete S[col][id];save()},
+    weigh(date,lb){if(lb==null)delete S.myw[date];else S.myw[date]=lb;S.weighins[S.me]=sharedWeight(S.me,S.myw);save();return true},
     openPhotos(){}, dayPhotos(){}, signOut(){},
-    sample(on){ S.days={};S.photos={};S.books={};S.goals={};S.sample=on;S.ch=JSON.parse(JSON.stringify(DEFAULTS)); if(on)fillSample(); ui.day=null; save(); }
+    sample(on){ S.days={};S.photos={};S.books={};S.goals={};S.weighins={};S.myw={};S.sample=on;S.ch=JSON.parse(JSON.stringify(DEFAULTS)); if(on)fillSample(); ui.day=null; save(); }
   };
 }
 function fillSample(){
@@ -55,6 +56,8 @@ function fillSample(){
       S.days[w+"_"+date]={done,amt,f};
     } else S.days[w+"_"+date]={f};
   }
+  for(const [i,v,q] of [[1,0,0],[8,-1.2,-2],[15,-2.4,-1.6],[22,-2.1,-3.4],[29,-3.6,-4.8]]){S.myw[dateOf(i)]=200+v;(S.weighins.luke=S.weighins.luke||{who:"luke",d:{}}).d[dateOf(i)]=q}
+  S.weighins.julia=sharedWeight("julia",S.myw);
   S.books={a:{id:"a",title:"Atomic Habits",author:"James Clear",by:"julia",done:false,at:1}};
 }
 /* ---------- storage: shared (Firebase) ---------- */
@@ -71,7 +74,7 @@ async function cloudStore(){
     else toast("Couldn't save or load just now. Check your connection.");
   };
   const col=(name,key)=>F.onSnapshot(F.collection(db,name),q=>{const o={};q.forEach(d=>o[d.id]=Object.assign({id:d.id},d.data()));S[key||name]=o;render()},fail);
-  function stop(){subs.forEach(f=>f());subs=[];pSub&&pSub();dSub&&dSub();pSub=dSub=null;allPhotos=false;Object.assign(S,{me:null,ch:null,days:{},photos:{},books:{},goals:{}})}
+  function stop(){subs.forEach(f=>f());subs=[];pSub&&pSub();dSub&&dSub();pSub=dSub=null;allPhotos=false;Object.assign(S,{me:null,ch:null,days:{},photos:{},books:{},goals:{},weighins:{},myw:{},mywReady:false})}
   const api={
     start(){U.onAuthStateChanged(auth,u=>{
       stop();user=u;
@@ -87,7 +90,9 @@ async function cloudStore(){
         try{const [a,b]=await Promise.all([F.getDocFromServer(F.doc(db,"people",u.uid)),F.getDocFromServer(F.doc(db,"challenge","main"))]);if(user!==u)return;
           if(a.exists()&&!S.me){S.me=ui.view=a.data().who;ui.auth="in"}if(b.exists()&&!S.ch)S.ch=b.data();render(true)}catch(e){}
         if(!S.ch||ui.auth==="loading"){ui.slow=true;render(true)}},5000);subs.push(()=>clearTimeout(wd));
-      subs.push(col("days"),col("books"),col("goals"));
+      subs.push(col("days"),col("books"),col("goals"),col("weighins"));
+      // exact weights: only this account can read its own
+      subs.push(F.onSnapshot(F.doc(db,"weights",u.uid),d=>{S.myw=d.exists()&&d.data().log||{};S.mywReady=true;render()},()=>{}));
     })},
     signIn:(e,p)=>U.signInWithEmailAndPassword(auth,e,p), reset:e=>U.sendPasswordResetEmail(auth,e),
     signOut:()=>U.signOut(auth),
@@ -96,6 +101,8 @@ async function cloudStore(){
     ch:c=>{F.setDoc(F.doc(db,"challenge","main"),c).catch(fail)},
     put:(c,id,v)=>{F.setDoc(F.doc(db,c,id),v,{merge:true}).catch(fail)},
     del:(c,id)=>{F.deleteDoc(F.doc(db,c,id)).catch(fail)},
+    weigh(date,lb){if(!S.mywReady){toast("Still loading your past weigh-ins. Try again in a moment.");return false}const log=Object.assign({},S.myw);if(lb==null)delete log[date];else log[date]=lb;const b=F.writeBatch(db);
+      b.set(F.doc(db,"weights",user.uid),{log:{[date]:lb==null?F.deleteField():lb}},{merge:true});b.set(F.doc(db,"weighins",S.me),sharedWeight(S.me,log));b.commit().catch(fail);return true},
     openPhotos(){if(allPhotos)return;allPhotos=true;if(dSub){dSub();dSub=null}pSub=col("photos")},
     dayPhotos(date){if(allPhotos||api._d===date&&dSub)return;api._d=date;if(dSub)dSub();
       dSub=F.onSnapshot(F.query(F.collection(db,"photos"),F.where("date","==",date)),q=>{if(allPhotos)return;const o={};q.forEach(d=>o[d.id]=Object.assign({id:d.id},d.data()));S.photos=o;render()},fail)}
@@ -119,7 +126,14 @@ function streaks(test){ // today still counts as in progress, so it never breaks
   return {now:run,best,hit};
 }
 const ruleOn=(w,id)=>d=>!!get(w,d).done[id];
+// what the other person gets: the change since the first weigh-in, never the weight
+function sharedWeight(w,log){const k=Object.keys(log).sort(),d={};for(const x of k)d[x]=Math.round((log[x]-log[k[0]])*10)/10;return {who:w,d}}
+const wlog=w=>(S.weighins[w]||{}).d||{};
+const wdates=w=>Object.keys(wlog(w)).sort();
+const wnow=w=>{const k=wdates(w);return k.length?wlog(w)[k[k.length-1]]:0};
+const signed=v=>v===0?"0 lb":(v>0?"+":"-")+Math.abs(v)+" lb";
 const METRIC={
+  weight:{n:"Weight change",u:" lb",signed:true,g:(w,d)=>{const v=wlog(w)[d];return v==null?null:v}},
   done:{n:"Checklist done",u:"%",max:100,g:(w,d)=>d<=today()&&numOf(d)>0&&S.days[w+"_"+d]?Math.round(frac(w,d)*100):null},
   water:{n:"Water",u:" oz",g:(w,d)=>{const v=get(w,d).amt.water;return v==null?null:v}},
   move:{n:"Active minutes",u:" min",g:(w,d)=>{const f=get(w,d).f;let t=0,a=0;for(const k in f)if(k.startsWith("m_")&&f[k]!==""&&f[k]!=null){t+=+f[k];a=1}return a?t:null}},
@@ -179,6 +193,13 @@ function tiles(){
   for(let i=1;i<=elapsed();i++){const x=dateOf(i),r=rulesFor(w,x);all+=r.length;d+=r.filter(q=>get(w,x).done[q.id]).length}
   return '<section class="tiles '+CLS[w]+'" aria-label="Streaks">'+t(plural(s.now,"day"),"current streak")+t(plural(s.best,"day"),"best streak")+t(s.hit,"perfect days")+t(d,"of "+all+" checks so far")+'</section>';
 }
+function weighCard(full){
+  const me=S.me,you=WHO.find(w=>w!==me),mine=people().includes(me),last=w=>{const k=wdates(w);return k[k.length-1]};
+  const row=w=>{const l=last(w),n=wnow(w),due=!l||diff(l,today())>=7;return '<div class="'+CLS[w]+'"><b>'+(n===0?"0 lb lost":signed(n))+'</b><span>'+(ui.view==="both"?NAME[w]+", ":"")+(l?"last weighed in "+(l===today()?"today":short(l)):"no weigh-in yet")+(due&&l?". Time for this week's.":"")+'</span></div>'};
+  return '<section class="card"><header><h2>Weigh-in</h2>'+(full?"":'<button class="link" data-act="hist" data-r="weight">See the graph</button>')+'</header><div class="tiles wt">'+people().map(row).join("")+'</div>'
+   +(mine?'<form class="weighform"><div class="two" style="margin-top:12px"><label class="f">'+(ui.view==="both"?NAME[me]+"'s weight":"My weight")+(ui.day===today()||full?" today":" on "+short(ui.day))+', in pounds<input type="number" name="lb" inputmode="decimal" min="50" max="700" step="0.1" required autocomplete="off"></label><button class="btn">Save</button></div></form><p class="soft small" style="margin-top:8px">Your weight stays hidden. '+NAME[you]+' only sees pounds up or down since your first weigh-in. Log it as often as you like, at least once a week.</p>'
+     :'<p class="soft small" style="margin-top:8px">'+NAME[ui.view]+'\'s actual weight is hidden. You only see the change.</p>')+'</section>';
+}
 const inp=(w,k,type,ph,date)=>'data-k="'+w+"|"+(date||ui.day)+"|"+k+'" '+(type==="area"?"":'type="'+type+'" ')+(type==="number"?'inputmode="decimal" min="0" ':"")+'placeholder="'+(ph||"")+'"';
 function askScreen(){
   const y=add(ui.day,-1),isT=ui.day===today();if(numOf(y)<1)return ""; // nothing to ask about on day 1
@@ -228,12 +249,17 @@ function pToday(){
   if(numOf(t)<1)return '<h1 style="font-size:44px;margin:20px 0 10px">'+plural(diff(t,S.ch.start),"day")+' to go</h1><p>You start on '+fmt(S.ch.start)+'. You can change that, and your rules, on the Rules page.</p>';
   let h='<div class="dayhead"><div><h1>Day '+n+' <span>of 75</span></h1><p class="soft">'+fmt(ui.day)+(numOf(t)>TOTAL?". Challenge complete.":"")+'</p></div><div class="nav"><button data-act="go" data-d="'+add(ui.day,-1)+'" aria-label="Previous day"'+(n<=1?" disabled":"")+'>‹</button><button data-act="go" data-d="'+add(ui.day,1)+'" aria-label="Next day"'+(ui.day>=t||n>=TOTAL?" disabled":"")+'>›</button></div></div>';
   h+=quilt(frac)+key();
-  if(ui.view==="both")return h+'<div class="grid home">'+askScreen()+tiles()+'<div class="grid day"><div class="stack">'+checklist()+photoCard()+'</div><div class="stack">'+waterCards()+'</div></div><div class="grid day">'+WHO.map(glance).join("")+'</div></div>';
+  if(ui.view==="both")return h+'<div class="grid home">'+askScreen()+tiles()+'<div class="grid day"><div class="stack">'+checklist()+weighCard()+photoCard()+'</div><div class="stack">'+waterCards()+'</div></div><div class="grid day">'+WHO.map(glance).join("")+'</div></div>';
   const p=personal(ui.view);
-  return h+'<div class="grid home">'+askScreen()+tiles()+'<div class="grid day"><div class="stack">'+checklist()+waterCards()+p.left+'</div><div class="stack">'+p.right+photoCard()+'</div></div></div>';
+  return h+'<div class="grid home">'+askScreen()+tiles()+'<div class="grid day"><div class="stack">'+checklist()+waterCards()+weighCard()+p.left+'</div><div class="stack">'+p.right+photoCard()+'</div></div></div>';
 }
 const back='<button class="link" data-act="back" style="min-height:44px">‹ Back</button>';
 function pHist(){
+  if(ui.hist==="weight"){
+    const k=Object.keys(S.myw).sort().reverse(),mine=people().includes(S.me);
+    return back+'<h1 style="font-size:40px;margin:4px 0 14px">Weigh-ins</h1><div class="grid">'+weighCard(true)+'<section class="card">'+lanes(["weight"],220)+'</section>'
+     +(mine&&k.length?'<section class="card"><header><h2>My log</h2><button class="link" data-act="showw" aria-pressed="'+!!ui.showw+'">'+(ui.showw?"Hide my weights":"Show my weights")+'</button></header>'+k.map(d=>'<div class="rowline"><div>'+fmt(d)+'<br><span class="soft small">'+signed(wlog(S.me)[d]||0)+(ui.showw?", "+S.myw[d]+" lb":"")+'</span></div><button class="link" data-act="delw" data-id="'+d+'">'+(ui.sure===d?"Tap again":"Delete")+'</button></div>').join("")+'</section>':"")+'</div>';
+  }
   if(ui.hist==="screen"){
     const last=Math.min(TOTAL,elapsed()),avg=(w,a,b)=>{const v=[];for(let i=Math.max(1,a);i<=b;i++){const x=num(get(w,dateOf(i)).f.screen);if(x!=null)v.push(x)}return v.length?Math.round(v.reduce((p,c)=>p+c,0)/v.length):null};
     return back+'<h1 style="font-size:40px;margin:4px 0 14px">Screen time</h1><div class="grid"><section class="tiles">'+people().map(w=>'<div class="'+CLS[w]+'"><b>'+hm(avg(w,last-7,last-1))+'</b><span>'+NAME[w]+', average over the last 7 days</span></div><div class="'+CLS[w]+'"><b>'+hm(avg(w,1,7))+'</b><span>'+NAME[w]+', average over the first 7</span></div>').join("")+'</section><section class="card">'+lanes(["screen"],220)+'</section>'+dataTable(["screen"])+'</div>';
@@ -253,11 +279,11 @@ function lanes(ids,H){
   const W=Math.min(1040,innerWidth)-64,L=30,R=8,N=Math.max(14,elapsed()),lo=1,x=i=>L+(i-lo)*(W-L-R)/(N-lo);
   return '<div class="lanes" data-n="'+N+'" data-lo="'+lo+'">'+ids.map((id,q)=>{const m=METRIC[id],last=q===ids.length-1,h=H+(last?20:0);
     const ser=people().map(w=>{const p=[];for(let i=lo;i<=Math.min(N,elapsed());i++){const v=m.g(w,dateOf(i));p.push(v)}return {w,p}});
-    const top=m.max||Math.max(1,id==="water"?(S.ch.rules.find(r=>r.id==="water")||{goal:0}).goal:0,Math.ceil(Math.max(0,...ser.flatMap(s=>s.p.map(v=>v||0))))),y=v=>8+(1-v/top)*(H-16);
-    let g='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+y(0)+'" y2="'+y(0)+'" stroke="#D9B3BC"/><line x1="'+L+'" x2="'+(W-R)+'" y1="'+y(top)+'" y2="'+y(top)+'" stroke="#F1DDE1"/><text x="0" y="'+(y(top)+4)+'">'+top+'</text><text x="0" y="'+(y(0)+4)+'">0</text>';
-    for(const s of ser){let d="",pen=0;s.p.forEach((v,i)=>{if(v==null){pen=0;return}d+=(pen?"L":"M")+x(i+lo).toFixed(1)+" "+y(v).toFixed(1);pen=1});
+    const top=m.max||Math.max(1,id==="water"?(S.ch.rules.find(r=>r.id==="water")||{goal:0}).goal:0,Math.ceil(Math.max(0,...ser.flatMap(s=>s.p.map(v=>v||0))))),bot=m.signed?Math.min(0,Math.floor(Math.min(0,...ser.flatMap(s=>s.p.map(v=>v||0))))):0,y=v=>8+(1-(v-bot)/(top-bot))*(H-16);
+    let g='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+y(0)+'" y2="'+y(0)+'" stroke="#D9B3BC"/><line x1="'+L+'" x2="'+(W-R)+'" y1="'+y(top)+'" y2="'+y(top)+'" stroke="#F1DDE1"/><text x="0" y="'+(y(top)+4)+'">'+top+'</text><text x="0" y="'+(y(0)+4)+'">'+(bot&&y(0)-y(top)<14?"":"0")+'</text>'+(bot?'<text x="0" y="'+(y(bot)+4)+'">'+bot+'</text>':"");
+    for(const s of ser){let d="",pen=0;s.p.forEach((v,i)=>{if(v==null){if(!m.signed)pen=0;return}d+=(pen?"L":"M")+x(i+lo).toFixed(1)+" "+y(v).toFixed(1);pen=1});
       g+='<path d="'+d+'" fill="none" stroke="'+HEX[s.w]+'" stroke-width="2" stroke-linejoin="round"/>';
-      s.p.forEach((v,i)=>{if(v!=null&&(s.p[i-1]==null&&s.p[i+1]==null||N<=16))g+='<circle cx="'+x(i+lo).toFixed(1)+'" cy="'+y(v).toFixed(1)+'" r="4" fill="'+HEX[s.w]+'" stroke="#fff" stroke-width="1.5"/>'})}
+      s.p.forEach((v,i)=>{if(v!=null&&(m.signed||s.p[i-1]==null&&s.p[i+1]==null||N<=16))g+='<circle cx="'+x(i+lo).toFixed(1)+'" cy="'+y(v).toFixed(1)+'" r="4" fill="'+HEX[s.w]+'" stroke="#fff" stroke-width="1.5"/>'})}
     if(last)for(const i of [...new Set([lo,Math.round((lo+N)/2),N])])g+='<text text-anchor="'+(i===lo?"start":i===N?"end":"middle")+'" x="'+x(i)+'" y="'+(H+14)+'">'+(i?"Day "+i:"Start")+'</text>';
     return '<div class="lane"><div class="lanehead"><span>'+m.n+'</span><span class="read" data-m="'+id+'"></span></div><svg viewBox="0 0 '+W+" "+h+'" height="'+h+'" role="img" aria-label="'+m.n+' by day" data-l="'+L+'" data-r="'+R+'" data-w="'+W+'">'+g+'<line class="cross" y1="0" y2="'+H+'" stroke="#3B0D1C" stroke-width="1" visibility="hidden"/></svg></div>'}).join("")+'</div>';
 }
@@ -293,7 +319,7 @@ function scatter(){
      return Object.values(g).map(q=>'<circle cx="'+(x(q[0][0])+off).toFixed(1)+'" cy="'+y(q[0][1]).toFixed(1)+'" r="'+Math.min(12,4+1.6*Math.sqrt(q.length)).toFixed(1)+'" fill="'+HEX[s.w]+'" fill-opacity=".8" stroke="#fff" stroke-width="1.5"><title>'+NAME[s.w]+": "+q[0][0]+a.u+", "+q[0][1]+b.u+" ("+plural(q.length,"day")+')</title></circle>').join("")}).join("")+'</svg><p class="soft small" style="margin-bottom:6px">Up the side: '+b.n.toLowerCase()+'. Bigger dots are more days in the same spot.</p>';
   return h+ps.map(s=>{const r=corr(s.p);return '<p class="find '+CLS[s.w]+'"><i></i>'+NAME[s.w]+": "+(ui.x===ui.y?"pick two different things to compare.":s.p.length<NEED?"too early to call, "+plural(s.p.length,"day")+" so far.":Math.abs(r)<.3?"no clear link.":(Math.abs(r)<.5?"a slight link. ":"a clear link. ")+(r>0?"When one goes up, the other tends to go up.":"When one goes up, the other tends to go down."))+'</p>'}).join("");
 }
-const ALL=["done","water","move","sleep","energy","mood","screen"];
+const ALL=["done","water","move","sleep","energy","mood","screen","weight"];
 function pSummary(){
   return '<h1 style="font-size:44px;margin:8px 0 14px">Summary</h1><div class="grid">'+tiles()
    +'<section class="card"><header><h2>Everything, day by day</h2></header><p class="soft small" style="margin-bottom:10px">Drag across to pick a day, then read straight down.'+' <strong id="scrubday"></strong></p>'+(ui.view==="both"?'<div class="key" style="margin:0 0 8px">'+WHO.map(w=>'<span class="'+CLS[w]+'"><i></i>'+NAME[w]+'</span>').join("")+'</div>':"")+lanes(ALL,64)+'</section>'
@@ -372,10 +398,10 @@ function render(force){
   const h=html();
   if(h!==lastHTML){
     const a=document.activeElement,sel=a&&a!==document.body&&$("#app").contains(a)?(a.dataset.k?'[data-k="'+CSS.escape(a.dataset.k)+'"]'+(a.dataset.p?'[data-p='+a.dataset.p+']':""):a.id?"#"+a.id:a.name?'[name="'+a.name+'"]':a.dataset.act?Object.keys(a.dataset).map(k=>'[data-'+k+'="'+CSS.escape(a.dataset[k])+'"]').join(""):null):null;
-    const keep={};document.querySelectorAll("#cap,#bookform input,.goalform input").forEach(e=>keep[e.id||e.name]=e.value);
+    const keep={};document.querySelectorAll("#cap,#bookform input,.goalform input,.weighform input").forEach(e=>keep[e.id||e.name]=e.value);
     const val=a&&a.value;let s=null;try{s=a.selectionStart}catch(e){}
     $("#app").innerHTML=h;lastHTML=h;
-    document.querySelectorAll("#cap,#bookform input,.goalform input").forEach(e=>{const v=keep[e.id||e.name];if(v)e.value=v});
+    document.querySelectorAll("#cap,#bookform input,.goalform input,.weighform input").forEach(e=>{const v=keep[e.id||e.name];if(v)e.value=v});
     if(sel){const n=$(sel);if(n){if(n.dataset.k)n.value=val;n.focus({preventScroll:true});if(s!=null)try{n.setSelectionRange(s,s)}catch(e){}}}
   }
   syncFields();scrub(ui.scrub);
@@ -415,7 +441,7 @@ async function addPhoto(file){
   }catch(e){toast("That file couldn't be opened. Try a JPG or PNG.")}
 }
 /* ---------- taps ---------- */
-function go(o){flush();Object.assign(ui,{sure:null,edit:null},o);render(true);scrollTo(0,0)}
+function go(o){flush();Object.assign(ui,{showw:false,sure:null,edit:null},o);render(true);scrollTo(0,0)}
 const ACT={
   tab:d=>{if(d.t==="photos")store.openPhotos();go({tab:d.t,hist:null,scrub:null})},
   view:d=>{flush();ui.view=d.v;ui.scrub=null;render()},
@@ -424,7 +450,7 @@ const ACT={
   amt:d=>{const r=S.ch.rules.find(x=>x.id===d.r),cur=get(d.w,ui.day).amt[d.r]||0;let v=+d.v;if(Math.abs(cur-v)<.01)v=Math.max(0,Math.round((v-steps(r).s)*100)/100);store.day(d.w,ui.day,{amt:{[d.r]:v},done:{[d.r]:v>=r.goal-.01}})},
   felt:d=>{const c=get(d.w,ui.day).f[d.f];store.day(d.w,ui.day,{f:{[d.f]:+c===+d.v?"":+d.v}})},
   photo:d=>{ui.pend={kind:ui.pend.kind,w:d.w,date:ui.tab==="today"?ui.day:today()};$("#file").click()},
-  kind:d=>{ui.pend.kind=d.v;render()}, filter:d=>{ui.filter=d.v;render()},
+  kind:d=>{ui.pend.kind=d.v;render()}, showw:()=>{ui.showw=!ui.showw;render()}, delw:d=>sure(d.id,()=>store.weigh(d.id,null)), filter:d=>{ui.filter=d.v;render()},
   delphoto:d=>sure(d.id,()=>store.del("photos",d.id)), goaldone:d=>store.put("goals",d.id,{done:!S.goals[d.id].done}), delgoal:d=>sure(d.id,()=>store.del("goals",d.id)), delbook:d=>sure(d.id,()=>store.del("books",d.id)),
   bookdone:d=>store.put("books",d.id,{done:!S.books[d.id].done}),
   edit:d=>{ui.edit=d.id;ui.sure=null;render(true)}, canceledit:()=>{ui.edit=null;render(true)},
@@ -438,6 +464,7 @@ document.addEventListener("click",e=>{const b=e.target.closest("[data-act]");if(
 document.addEventListener("submit",async e=>{e.preventDefault();const f=e.target,v=n=>f.elements[n].value.trim();
   if(f.id==="login"){try{ui.err="";await store.signIn(v("email"),f.elements.pw.value)}catch(x){const em=v("email");ui.err=x.code==="auth/network-request-failed"?"No connection. Try again once you're online.":x.code==="auth/too-many-requests"?"Too many tries. Wait a few minutes, or reset your password.":"That email and password don't match.";render(true);$("#login [name=email]").value=em}}
   if(f.classList.contains("goalform")){const w=f.dataset.w,i=f.querySelector("input"),t=i.value.trim();if(t){i.value="";store.put("goals",uid(),{text:t,who:w,done:false,at:Date.now()})}}
+  if(f.classList.contains("weighform")){const v=Math.round(+f.elements.lb.value*10)/10;if(v>=50&&v<=700){if(store.weigh(ui.hist?today():ui.day,v)){const i=$("[name=lb]");if(i)i.value="";toast("Weigh-in saved. Only the change is shared.")}}}
   if(f.id==="bookform"){const id=uid(),b={title:v("title"),author:v("author"),by:S.me,done:false,at:Date.now()};f.reset();store.put("books",id,b);toast("Book added")}
   if(f.classList.contains("ruleform")){const id=f.dataset.id,o={name:v("name"),detail:v("detail"),who:v("who"),kind:v("kind")};if(!o.name)return;
     if(o.kind==="count")Object.assign(o,{goal:Math.max(.1,+v("goal")||1),step:Math.max(.1,+v("step")||1),unit:v("unit")});
