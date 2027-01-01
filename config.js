@@ -4,8 +4,8 @@
 // These values are meant to be visible. Your logins and the database rules keep people out.
 
 window.APP_CONFIG = {
-  apiKey: "",
-  authDomain: "",
-  projectId: "",
-  appId: ""
+  apiKey: "AIzaSyAmiE6I5NXhcZvexqfNokAj9oYLReqS3yQ",
+  authDomain: "our75-96c30.firebaseapp.com",
+  projectId: "our75-96c30",
+  appId: "1:257651524348:web:1dd5ebe38fd9e54c0acd79""
 };
