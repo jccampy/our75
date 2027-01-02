@@ -45,10 +45,10 @@ function fillSample(){
   let s=7;const R=()=>(s=(s*16807)%2147483647)/2147483647;
   S.ch.start=add(today(),-33);
   for(const w of WHO)for(let i=0;i<=33;i++){
-    const date=add(S.ch.start,i),prev=(S.days[w+"_"+add(date,-1)]||{f:{}}).f.screen||200,last=i===33;
-    const screen=Math.round(250-i*2.2+(R()-.5)*130),sleep=Math.round((8.6-prev/150+(R()-.5)*1.1)*2)/2;
+    const date=add(S.ch.start,i),last=i===33;
+    const sleep=Math.round((7.2+(R()-.5)*2.6)*2)/2;
     const lev=v=>Math.max(1,Math.min(5,Math.round(v)));
-    const f={};if(!last)f.screen=screen;
+    const f={};
     if(i>=0){f.sleep=sleep;f.energy=lev(sleep*1.1-4.4+(R()-.5)*1.2);f.mood=lev(3.4+(R()-.5)*2.6);
       const done={},amt={};
       for(const r of S.ch.rules){const ok=R()>(last?.5:.07);done[r.id]=ok;if(r.id==="water")amt.water=ok?128:16*(3+Math.floor(R()*4));
@@ -68,7 +68,7 @@ async function cloudStore(){
   let db;
   try{db=F.initializeFirestore(app,{localCache:F.persistentLocalCache({tabManager:F.persistentMultipleTabManager()})})}catch(e){db=F.getFirestore(app)}
   if(CFG.emulator){U.connectAuthEmulator(auth,"http://127.0.0.1:9099",{disableWarnings:true});F.connectFirestoreEmulator(db,"127.0.0.1",8080)}
-  let subs=[],pSub=null,dSub=null,user=null,allPhotos=false;
+  let heal=0,subs=[],pSub=null,dSub=null,user=null,allPhotos=false;
   const fail=e=>{
     if(e.code==="permission-denied"){ if(!S.ch){ui.auth="blocked";render(true)} else toast("That didn't save. This account doesn't have access.") }
     else toast("Couldn't save or load just now. Check your connection.");
@@ -80,15 +80,15 @@ async function cloudStore(){
       stop();user=u;
       if(!u){ui.auth="out";render(true);return}
       ui.auth="loading";render(true);
-      subs.push(F.onSnapshot(F.doc(db,"people",u.uid),d=>{
-        if(!d.exists()){ if(!d.metadata.fromCache&&!S.me){ui.auth="pick";render(true)} return }
-        const first=!S.me;S.me=d.data().who;if(first){ui.view=S.me}ui.auth="in";render(true)},fail));
-      subs.push(F.onSnapshot(F.doc(db,"challenge","main"),d=>{
+      subs.push(F.onSnapshot(F.doc(db,"people",u.uid),{includeMetadataChanges:true},d=>{
+        if(!d.exists()){ if(d.metadata.fromCache||d.metadata.hasPendingWrites)return; if(!S.me){ui.auth="pick";render(true)} else if(heal++<3)F.setDoc(d.ref,{who:S.me}).catch(fail); return }
+        const first=!S.me||ui.auth!=="in";S.me=d.data().who;if(first){ui.view=S.me;ui.auth="in";render(true)}},fail));
+      subs.push(F.onSnapshot(F.doc(db,"challenge","main"),{includeMetadataChanges:true},d=>{
         if(d.exists()){S.ch=d.data();render()} else if(!d.metadata.fromCache&&!S.ch)F.runTransaction(db,async t=>{const x=await t.get(d.ref);if(!x.exists())t.set(d.ref,DEFAULTS)}).catch(fail)},fail));
       // if the live connection stalls while opening, ask the database directly
       const wd=setTimeout(async()=>{if(user!==u||(S.me&&S.ch)||ui.auth==="blocked")return;
         try{const [a,b]=await Promise.all([F.getDocFromServer(F.doc(db,"people",u.uid)),F.getDocFromServer(F.doc(db,"challenge","main"))]);if(user!==u)return;
-          if(a.exists()&&!S.me){S.me=ui.view=a.data().who;ui.auth="in"}if(b.exists()&&!S.ch)S.ch=b.data();render(true)}catch(e){}
+          if(a.exists()&&!S.me){S.me=ui.view=a.data().who;ui.auth="in"}else if(!a.exists()&&!S.me)ui.auth="pick";if(b.exists()&&!S.ch)S.ch=b.data();render(true)}catch(e){}
         if(!S.ch||ui.auth==="loading"){ui.slow=true;render(true)}},5000);subs.push(()=>clearTimeout(wd));
       subs.push(col("days"),col("books"),col("goals"),col("weighins"));
       // exact weights: only this account can read its own
@@ -139,12 +139,10 @@ const METRIC={
   move:{n:"Active minutes",u:" min",g:(w,d)=>{const f=get(w,d).f;let t=0,a=0;for(const k in f)if(k.startsWith("m_")&&f[k]!==""&&f[k]!=null){t+=+f[k];a=1}return a?t:null}},
   sleep:{n:"Sleep",u:" hr",g:(w,d)=>num(get(w,d).f.sleep)},
   energy:{n:"Energy",u:" of 5",max:5,g:(w,d)=>num(get(w,d).f.energy)},
-  mood:{n:"Mood",u:" of 5",max:5,g:(w,d)=>num(get(w,d).f.mood)},
-  screen:{n:"Screen time",u:" hr",g:(w,d)=>{const v=num(get(w,d).f.screen);return v==null?null:Math.round(v/6)/10}},
-  prev:{n:"Screen time the day before",u:" hr",g:(w,d)=>METRIC.screen.g(w,add(d,-1))}
+  mood:{n:"Mood",u:" of 5",max:5,g:(w,d)=>num(get(w,d).f.mood)}
 };
 function num(v){return v===""||v==null||isNaN(v)?null:+v}
-const hm=m=>m==null?"Not logged":Math.floor(m/60)+"h "+(m%60)+"m";
+
 const people=()=>ui.view==="both"?WHO:[ui.view];
 
 /* ---------- pieces ---------- */
@@ -201,12 +199,6 @@ function weighCard(full){
      :'<p class="soft small" style="margin-top:8px">'+NAME[ui.view]+'\'s actual weight is hidden. You only see the change.</p>')+'</section>';
 }
 const inp=(w,k,type,ph,date)=>'data-k="'+w+"|"+(date||ui.day)+"|"+k+'" '+(type==="area"?"":'type="'+type+'" ')+(type==="number"?'inputmode="decimal" min="0" ':"")+'placeholder="'+(ph||"")+'"';
-function askScreen(){
-  const y=add(ui.day,-1),isT=ui.day===today();if(numOf(y)<1)return ""; // nothing to ask about on day 1
-  return '<section class="ask"><h2>'+(isT?"How much screen time yesterday?":"Screen time for "+short(y))+'</h2><p class="small">'+(isT?"Check your phone for "+short(y)+" and add it here.":"Logged the day after.")+'</p>'
-   +people().map(w=>'<div class="hm">'+(ui.view==="both"?"<strong>"+NAME[w]+"</strong>":"")+'<input '+inp(w,"screen",'number',"0",y)+' data-p="h" max="24" aria-label="'+NAME[w]+' hours"> hr <input '+inp(w,"screen",'number',"0",y)+' data-p="m" max="59" aria-label="'+NAME[w]+' minutes"> min</div>').join("")
-   +'<div class="btns"><button class="link" data-act="hist" data-r="screen">See the graph</button></div></section>';
-}
 function waterCards(){
   return S.ch.rules.filter(r=>r.kind==="count"&&people().some(w=>rulesFor(w,ui.day).includes(r))).map(r=>'<section class="card"><header><h2>'+(r.id==="water"?"Water":esc(r.name))+'</h2><button class="link" data-act="hist" data-r="'+esc(r.id)+'">All 75 days</button></header>'
    +people().filter(w=>rulesFor(w,ui.day).includes(r)).map(w=>'<div class="'+CLS[w]+'"><div class="who"><span>'+(ui.view==="both"?NAME[w]:"")+'</span><span>'+(get(w,ui.day).amt[r.id]||0)+" of "+r.goal+" "+esc(r.unit)+'</span></div>'+counter(r,w)+'</div>').join("")+'</section>').join("");
@@ -249,9 +241,9 @@ function pToday(){
   if(numOf(t)<1)return '<h1 style="font-size:44px;margin:20px 0 10px">'+plural(diff(t,S.ch.start),"day")+' to go</h1><p>You start on '+fmt(S.ch.start)+'. You can change that, and your rules, on the Rules page.</p>';
   let h='<div class="dayhead"><div><h1>Day '+n+' <span>of 75</span></h1><p class="soft">'+fmt(ui.day)+(numOf(t)>TOTAL?". Challenge complete.":"")+'</p></div><div class="nav"><button data-act="go" data-d="'+add(ui.day,-1)+'" aria-label="Previous day"'+(n<=1?" disabled":"")+'>‹</button><button data-act="go" data-d="'+add(ui.day,1)+'" aria-label="Next day"'+(ui.day>=t||n>=TOTAL?" disabled":"")+'>›</button></div></div>';
   h+=quilt(frac)+key();
-  if(ui.view==="both")return h+'<div class="grid home">'+askScreen()+tiles()+'<div class="grid day"><div class="stack">'+checklist()+weighCard()+photoCard()+'</div><div class="stack">'+waterCards()+'</div></div><div class="grid day">'+WHO.map(glance).join("")+'</div></div>';
+  if(ui.view==="both")return h+'<div class="grid home">'+tiles()+'<div class="grid day"><div class="stack">'+checklist()+weighCard()+photoCard()+'</div><div class="stack">'+waterCards()+'</div></div><div class="grid day">'+WHO.map(glance).join("")+'</div></div>';
   const p=personal(ui.view);
-  return h+'<div class="grid home">'+askScreen()+tiles()+'<div class="grid day"><div class="stack">'+checklist()+waterCards()+weighCard()+p.left+'</div><div class="stack">'+p.right+photoCard()+'</div></div></div>';
+  return h+'<div class="grid home">'+tiles()+'<div class="grid day"><div class="stack">'+checklist()+waterCards()+weighCard()+p.left+'</div><div class="stack">'+p.right+photoCard()+'</div></div></div>';
 }
 const back='<button class="link" data-act="back" style="min-height:44px">‹ Back</button>';
 function pHist(){
@@ -259,10 +251,6 @@ function pHist(){
     const k=Object.keys(S.myw).sort().reverse(),mine=people().includes(S.me);
     return back+'<h1 style="font-size:40px;margin:4px 0 14px">Weigh-ins</h1><div class="grid">'+weighCard(true)+'<section class="card">'+lanes(["weight"],220)+'</section>'
      +(mine&&k.length?'<section class="card"><header><h2>My log</h2><button class="link" data-act="showw" aria-pressed="'+!!ui.showw+'">'+(ui.showw?"Hide my weights":"Show my weights")+'</button></header>'+k.map(d=>'<div class="rowline"><div>'+fmt(d)+'<br><span class="soft small">'+signed(wlog(S.me)[d]||0)+(ui.showw?", "+S.myw[d]+" lb":"")+'</span></div><button class="link" data-act="delw" data-id="'+d+'">'+(ui.sure===d?"Tap again":"Delete")+'</button></div>').join("")+'</section>':"")+'</div>';
-  }
-  if(ui.hist==="screen"){
-    const last=Math.min(TOTAL,elapsed()),avg=(w,a,b)=>{const v=[];for(let i=Math.max(1,a);i<=b;i++){const x=num(get(w,dateOf(i)).f.screen);if(x!=null)v.push(x)}return v.length?Math.round(v.reduce((p,c)=>p+c,0)/v.length):null};
-    return back+'<h1 style="font-size:40px;margin:4px 0 14px">Screen time</h1><div class="grid"><section class="tiles">'+people().map(w=>'<div class="'+CLS[w]+'"><b>'+hm(avg(w,last-7,last-1))+'</b><span>'+NAME[w]+', average over the last 7 days</span></div><div class="'+CLS[w]+'"><b>'+hm(avg(w,1,7))+'</b><span>'+NAME[w]+', average over the first 7</span></div>').join("")+'</section><section class="card">'+lanes(["screen"],220)+'</section>'+dataTable(["screen"])+'</div>';
   }
   const r=S.ch.rules.find(x=>x.id===ui.hist);if(!r){ui.hist=null;return pToday()}
   const ps=people().filter(w=>r.who==="both"||r.who===w);
@@ -297,8 +285,8 @@ function corr(p){const n=p.length;if(n<3)return 0;const mx=p.reduce((s,v)=>s+v[0
 const NEED=14, one=v=>Math.round(v*10)/10;
 function findings(){
   const out=[];let most=0;
-  for(const w of people())for(const a of ["prev","sleep","move","water","screen"])for(const b of ["energy","mood","sleep","done"]){
-    if(a===b||a==="screen"&&b==="sleep"||a==="water"&&b==="done"||a==="move"&&b==="done")continue;const p=pairs(w,a,b);most=Math.max(most,p.length);if(p.length<NEED)continue;
+  for(const w of people())for(const a of ["sleep","move","water"])for(const b of ["energy","mood","sleep","done"]){
+    if(a===b||a==="water"&&b==="done"||a==="move"&&b==="done")continue;const p=pairs(w,a,b);most=Math.max(most,p.length);if(p.length<NEED)continue;
     const r=corr(p);if(Math.abs(r)<.5)continue;
     const xs=p.map(v=>v[0]).sort((m,n)=>m-n),mid=xs[Math.floor(xs.length/2)],hi=p.filter(v=>v[0]>=mid),lo=p.filter(v=>v[0]<mid);if(hi.length<4||lo.length<4)continue;
     const av=q=>one(q.reduce((s,v)=>s+v[1],0)/q.length);out.push({w,a,b,r,mid,hi:av(hi),lo:av(lo),n:p.length})}
@@ -319,13 +307,13 @@ function scatter(){
      return Object.values(g).map(q=>'<circle cx="'+(x(q[0][0])+off).toFixed(1)+'" cy="'+y(q[0][1]).toFixed(1)+'" r="'+Math.min(12,4+1.6*Math.sqrt(q.length)).toFixed(1)+'" fill="'+HEX[s.w]+'" fill-opacity=".8" stroke="#fff" stroke-width="1.5"><title>'+NAME[s.w]+": "+q[0][0]+a.u+", "+q[0][1]+b.u+" ("+plural(q.length,"day")+')</title></circle>').join("")}).join("")+'</svg><p class="soft small" style="margin-bottom:6px">Up the side: '+b.n.toLowerCase()+'. Bigger dots are more days in the same spot.</p>';
   return h+ps.map(s=>{const r=corr(s.p);return '<p class="find '+CLS[s.w]+'"><i></i>'+NAME[s.w]+": "+(ui.x===ui.y?"pick two different things to compare.":s.p.length<NEED?"too early to call, "+plural(s.p.length,"day")+" so far.":Math.abs(r)<.3?"no clear link.":(Math.abs(r)<.5?"a slight link. ":"a clear link. ")+(r>0?"When one goes up, the other tends to go up.":"When one goes up, the other tends to go down."))+'</p>'}).join("");
 }
-const ALL=["done","water","move","sleep","energy","mood","screen","weight"];
+const ALL=["done","water","move","sleep","energy","mood","weight"];
 function pSummary(){
   return '<h1 style="font-size:44px;margin:8px 0 14px">Summary</h1><div class="grid">'+tiles()
    +'<section class="card"><header><h2>Everything, day by day</h2></header><p class="soft small" style="margin-bottom:10px">Drag across to pick a day, then read straight down.'+' <strong id="scrubday"></strong></p>'+(ui.view==="both"?'<div class="key" style="margin:0 0 8px">'+WHO.map(w=>'<span class="'+CLS[w]+'"><i></i>'+NAME[w]+'</span>').join("")+'</div>':"")+lanes(ALL,64)+'</section>'
    +'<div class="grid day"><section class="card"><header><h2>What moves together</h2></header>'+findings()+'</section><section class="card"><header><h2>Compare any two</h2></header>'+scatter()+'</section></div>'
    +'<section class="card"><header><h2>By rule</h2></header>'+S.ch.rules.filter(r=>!r.until&&people().some(w=>r.who==="both"||r.who===w)).map(r=>'<div class="rowline"><div>'+esc(r.name)+'<br><span class="soft small">'+people().filter(w=>r.who==="both"||r.who===w).map(w=>{const s=streaks(ruleOn(w,r.id));return NAME[w]+" "+s.hit+" of "+elapsed()+", streak "+s.now}).join("<br>")+'</span></div><button class="link" data-act="hist" data-r="'+esc(r.id)+'">All 75 days</button></div>').join("")
-   +'<div class="rowline"><div>Screen time</div><button class="link" data-act="hist" data-r="screen">See the graph</button></div></section>'+dataTable(ALL)+'</div>';
+   +'</section>'+dataTable(ALL)+'</div>';
 }
 function pPhotos(){
   const ps=Object.values(S.photos).filter(p=>people().includes(p.who)).sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:a.at-b.at),n=d=>numOf(d)>0?"Day "+numOf(d):"Before day 1";
@@ -391,13 +379,13 @@ const pending={}; // text typed but not saved yet
 function syncFields(){
   const mn=$("[data-mins]");if(mn){const t=minutesNote(mn.dataset.mins);if(mn.textContent!==t)mn.textContent=t}
   document.querySelectorAll("[data-k]").forEach(e=>{if(e===document.activeElement)return;const [w,d,k]=e.dataset.k.split("|");let v=e.dataset.k in pending?pending[e.dataset.k]:get(w,d).f[k];if(v==null)v=k.startsWith("c_")?startCrit(w,k.slice(2)):"";
-    if(e.dataset.p)v=v===""?"":e.dataset.p==="h"?Math.floor(v/60):v%60;if(e.value!==String(v))e.value=v});
+    if(e.value!==String(v))e.value=v});
 }
 function render(force){
   if(!force&&(ui.edit&&ui.tab==="rules"||ui.auth==="out"))return;
   const h=html();
   if(h!==lastHTML){
-    const a=document.activeElement,sel=a&&a!==document.body&&$("#app").contains(a)?(a.dataset.k?'[data-k="'+CSS.escape(a.dataset.k)+'"]'+(a.dataset.p?'[data-p='+a.dataset.p+']':""):a.id?"#"+a.id:a.name?'[name="'+a.name+'"]':a.dataset.act?Object.keys(a.dataset).map(k=>'[data-'+k+'="'+CSS.escape(a.dataset[k])+'"]').join(""):null):null;
+    const a=document.activeElement,sel=a&&a!==document.body&&$("#app").contains(a)?(a.dataset.k?'[data-k="'+CSS.escape(a.dataset.k)+'"]':a.id?"#"+a.id:a.name?'[name="'+a.name+'"]':a.dataset.act?Object.keys(a.dataset).map(k=>'[data-'+k+'="'+CSS.escape(a.dataset[k])+'"]').join(""):null):null;
     const keep={};document.querySelectorAll("#cap,#bookform input,.goalform input,.weighform input").forEach(e=>keep[e.id||e.name]=e.value);
     const val=a&&a.value;let s=null;try{s=a.selectionStart}catch(e){}
     $("#app").innerHTML=h;lastHTML=h;
@@ -413,8 +401,7 @@ let timer;
 function flush(){clearTimeout(timer);const q=Object.assign({},pending);for(const k in q){delete pending[k];const [w,d,f]=k.split("|");store.day(w,d,{f:{[f]:q[k]}})}}
 document.addEventListener("input",e=>{const t=e.target;
   if(t.dataset.k){let v=t.value;
-    if(t.dataset.p){const g=p=>{const x=t.parentNode.querySelector('[data-p='+p+']').value;return x===""?null:Math.max(0,Math.round(+x)||0)},h=g("h"),m=g("m");v=h==null&&m==null?"":Math.min(1440,(h||0)*60+(m||0))}
-    else if(t.type==="number")v=v===""?"":Math.max(0,+v);
+    if(t.type==="number")v=v===""?"":Math.max(0,+v);
     pending[t.dataset.k]=v;syncFields();clearTimeout(timer);timer=setTimeout(flush,700)}
   if(t.name==="kind")t.form.querySelector(".countf").hidden=t.value!=="count";
 });
